@@ -155,7 +155,7 @@ function base64Url(bytes) {
   return Buffer.from(bytes).toString('base64url');
 }
 
-async function createCoordinatorSession(coordinator, token = WRITE_TOKEN) {
+async function createCoordinatorChallenge(coordinator, token = WRITE_TOKEN) {
   const keyPair = await webcrypto.subtle.generateKey(
     { name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign', 'verify']
   );
@@ -171,20 +171,34 @@ async function createCoordinatorSession(coordinator, token = WRITE_TOKEN) {
   }));
   assert.equal(challengeResponse.status, 200);
   const challenge = await responseJson(challengeResponse);
+  return { deviceId, keyPair, publicKeySpki, challengeId: challenge.challengeId, message: challenge.message };
+}
+
+async function completeCoordinatorChallenge(coordinator, challenge) {
   const signature = base64Url(await webcrypto.subtle.sign(
     { name: 'ECDSA', hash: 'SHA-256' },
-    keyPair.privateKey,
+    challenge.keyPair.privateKey,
     new TextEncoder().encode(challenge.message)
   ));
 
   const verifiedResponse = await coordinator.fetch(coordinatorRequest('/device/verify', {
     method: 'POST',
     token: null,
-    body: { challengeId: challenge.challengeId, deviceId, signature }
+    body: { challengeId: challenge.challengeId, deviceId: challenge.deviceId, signature }
   }));
   assert.equal(verifiedResponse.status, 200);
   const verified = await responseJson(verifiedResponse);
-  return { deviceId, sessionToken: verified.sessionToken, keyPair, publicKeySpki };
+  return {
+    deviceId: challenge.deviceId,
+    sessionToken: verified.sessionToken,
+    keyPair: challenge.keyPair,
+    publicKeySpki: challenge.publicKeySpki
+  };
+}
+
+async function createCoordinatorSession(coordinator, token = WRITE_TOKEN) {
+  const challenge = await createCoordinatorChallenge(coordinator, token);
+  return completeCoordinatorChallenge(coordinator, challenge);
 }
 
 test('voice-note attachments require a verified device session and round-trip chunked ciphertext', async () => {
@@ -1503,14 +1517,6 @@ test('accounts can register more than ten trusted devices without a device-count
 
   let latestDevice;
   for (let index = 0; index < 11; index += 1) {
-    // Exercise the independent per-minute abuse controls without waiting in real time.
-    for (const action of ['device-challenge', 'device-verify']) {
-      const key = 'auth-rate:' + action;
-      const record = storageMap.get(key);
-      if (record) {
-        storageMap.set(key, { ...record, windowStartedAt: Date.now() - 60_001 });
-      }
-    }
     latestDevice = await createCoordinatorSession(coordinator);
   }
 
@@ -1526,6 +1532,29 @@ test('accounts can register more than ten trusted devices without a device-count
   assert.equal(listed.currentDeviceId, latestDevice.deviceId);
   assert.equal(listed.devices.some(device => device.isCurrent), true);
   assert.equal([...storageMap.keys()].filter(key => key.startsWith('device:')).length, 11);
+  assert.equal(storageMap.get('auth-rate:device-challenge').count, 11);
+  assert.equal(storageMap.get('auth-rate:device-verify').count, 11);
+});
+
+
+test('accounts can complete more than three simultaneous trusted-device challenges', async () => {
+  const { coordinator, storageMap } = makeCoordinator();
+  await coordinator.fetch(coordinatorRequest('/admin/initialize', { method: 'POST', body: {} }));
+
+  const pending = await Promise.all(
+    Array.from({ length: 8 }, () => createCoordinatorChallenge(coordinator))
+  );
+  assert.equal([...storageMap.keys()].filter(key => key.startsWith('device-challenge:')).length, 8);
+
+  const devices = await Promise.all(
+    pending.map(challenge => completeCoordinatorChallenge(coordinator, challenge))
+  );
+  assert.equal(devices.length, 8);
+  assert.equal(new Set(devices.map(device => device.deviceId)).size, 8);
+  assert.equal([...storageMap.keys()].filter(key => key.startsWith('device:')).length, 8);
+  assert.equal([...storageMap.keys()].filter(key => key.startsWith('device-challenge:')).length, 0);
+  assert.equal(storageMap.get('auth-rate:device-challenge').count, 8);
+  assert.equal(storageMap.get('auth-rate:device-verify').count, 8);
 });
 
 
