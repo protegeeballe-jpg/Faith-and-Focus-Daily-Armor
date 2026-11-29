@@ -358,6 +358,7 @@ test('device onboarding from one shared network is not blocked by the sensitive 
     const env = {
       ...limiters,
       MEMBERSHIP_PEPPER: PEPPER,
+      VAULT_PACKETS: {},
       VAULT_COORDINATOR: {
         idFromName: id => id,
         get: () => ({
