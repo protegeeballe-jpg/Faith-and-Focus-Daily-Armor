@@ -17,7 +17,6 @@ const DEVICE_CHALLENGE_TTL_MS = 60 * 1000;
 const DEVICE_SESSION_IDLE_MS = 2 * 60 * 1000;
 const DEVICE_SESSION_MAX_MS = 12 * 60 * 60 * 1000;
 const KV_WRITE_SPACING_BUCKET_COUNT = 32;
-const MAX_PENDING_DEVICE_CHALLENGES = 3;
 const DEVICE_ID_PATTERN = /^[A-Za-z0-9_-]{43}$/;
 const DEVICE_SIGNATURE_PATTERN = /^[A-Za-z0-9_-]{86}$/;
 
@@ -134,10 +133,9 @@ function getEdgeRateLimitPolicy(request) {
   const vaultRoute = /^\/vault\/[a-f0-9]{64}\/(claim|index|events|day\/\d{4}-\d{2}-\d{2}|device\/challenge|device\/verify|device\/session\/revoke|device\/list|device\/remove)$/.exec(pathname);
   if (vaultRoute) {
     const resource = vaultRoute[1];
-    const sensitiveRoute = resource === "device/challenge" ? "device:challenge"
-      : resource === "device/verify" ? "device:verify"
-        : null;
-    return { ipLimited: true, sensitiveRoute };
+    // Device challenge and proof traffic is scoped to a verified vault.
+    // Do not apply a shared-IP sensitive bucket to people using the same network.
+    return { ipLimited: true };
   }
 
   return { ipLimited: true, unmatched: true };
@@ -172,7 +170,8 @@ async function enforceEdgeRateLimits(request, env, origin) {
     checks.push([env.SENSITIVE_IP_RATE_LIMITER, "sensitive:v1:" + policy.sensitiveRoute + ":" + ipDigest]);
   }
   if (policy.accountRegistry) {
-    // Cap distributed requests to the single serialized registry per Cloudflare location.
+    // Keep a generous per-location backstop for the serialized registry.
+    // Individual networks have their own ingress bucket above.
     checks.push([env.AUTH_IP_RATE_LIMITER, "account-registry-global:v1"]);
   }
 
@@ -1378,8 +1377,8 @@ export class VaultCoordinator {
 
   async createDeviceChallenge(request) {
     if (!(await this.authenticate(request))) return this.unauthorized();
-    if (!(await this.allowRateLimit("device-challenge", 5, 60_000))) {
-      return jsonResponse({ error: "Too many device sign-in attempts. Please try again in one minute." }, 429);
+    if (!(await this.allowRateLimit("device-challenge", 30, 60_000))) {
+      return jsonResponse({ error: "Too many device registration requests for this account. Please try again in one minute." }, 429);
     }
 
     let payload;
@@ -1417,10 +1416,6 @@ export class VaultCoordinator {
     const pending = await this.state.storage.list({ prefix: "device-challenge:" });
     for (const [key, challenge] of pending) {
       if (!challenge || challenge.expiresAt <= now) await this.state.storage.delete(key);
-    }
-    const remaining = await this.state.storage.list({ prefix: "device-challenge:" });
-    if (remaining.size >= MAX_PENDING_DEVICE_CHALLENGES) {
-      return jsonResponse({ error: "Too many pending device sign-ins. Complete one or wait for it to expire." }, 429);
     }
 
     const challengeId = encodeBase64Url(crypto.getRandomValues(new Uint8Array(32)));
@@ -1513,8 +1508,8 @@ export class VaultCoordinator {
   }
 
   async verifyDeviceChallenge(request) {
-    if (!(await this.allowRateLimit("device-verify", 10, 60_000))) {
-      return jsonResponse({ error: "Too many device verification attempts. Please try again in one minute." }, 429);
+    if (!(await this.allowRateLimit("device-verify", 60, 60_000))) {
+      return jsonResponse({ error: "Too many device verification requests for this account. Please try again in one minute." }, 429);
     }
     let payload;
     try { payload = await request.json(); }
