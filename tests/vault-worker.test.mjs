@@ -100,11 +100,13 @@ function makeCoordinator() {
   const storageMap = new Map();
   const kvMap = new Map();
   const failures = { get: false, put: false };
+  let listCalls = 0;
   const storage = {
     async get(key) { return storageMap.get(key); },
     async put(key, value) { storageMap.set(key, value); },
     async delete(key) { return storageMap.delete(key); },
     async list({ prefix = "" } = {}) {
+      listCalls += 1;
       return new Map([...storageMap.entries()].filter(([key]) => String(key).startsWith(prefix)));
     },
     async transaction(callback) {
@@ -115,6 +117,7 @@ function makeCoordinator() {
       };
       return callback(transaction);
     },
+    async getAlarm() { return this.alarmAt ?? null; },
     async setAlarm(timestamp) { this.alarmAt = timestamp; },
     async deleteAlarm() { this.alarmAt = null; }
   };
@@ -134,7 +137,13 @@ function makeCoordinator() {
       }
     }
   };
-  return { coordinator: new VaultCoordinator(state, env), storageMap, kvMap, failures };
+  return {
+    coordinator: new VaultCoordinator(state, env),
+    storageMap,
+    kvMap,
+    failures,
+    getListCalls: () => listCalls
+  };
 }
 
 function coordinatorRequest(path, { method = 'GET', token = WRITE_TOKEN, legacyToken, sessionToken, body } = {}) {
@@ -1666,4 +1675,39 @@ test('account registration has no fixed total-account quota', async () => {
     .map(([key]) => key.slice('account:'.length));
   assert.equal(registeredVaultIds.length, 11);
   assert.deepEqual(new Set(registeredVaultIds), new Set(createdVaultIds));
+});
+
+test('authenticated device requests avoid full session scans and alarms catch up after activity', async () => {
+  const { coordinator, storageMap, getListCalls } = makeCoordinator();
+  await coordinator.fetch(coordinatorRequest('/admin/initialize', { method: 'POST', body: {} }));
+  const device = await createCoordinatorSession(coordinator);
+
+  const digest = new Uint8Array(await webcrypto.subtle.digest(
+    'SHA-256', new TextEncoder().encode(device.sessionToken)
+  ));
+  const sessionHash = Array.from(digest, byte => byte.toString(16).padStart(2, '0')).join('');
+  const sessionKey = 'device-session:' + sessionHash;
+  const initialSession = storageMap.get(sessionKey);
+  const initialAlarm = coordinator.state.storage.alarmAt;
+
+  assert.equal(Number.isFinite(initialAlarm), true);
+  assert.equal(getListCalls(), 0);
+
+  await new Promise(resolve => setTimeout(resolve, 5));
+  const beforeRequests = getListCalls();
+  const index = await coordinator.fetch(coordinatorRequest('/index', {
+    token: null,
+    sessionToken: device.sessionToken
+  }));
+  assert.equal(index.status, 200);
+
+  const renewedSession = storageMap.get(sessionKey);
+  assert.ok(renewedSession.idleExpiresAt > initialSession.idleExpiresAt);
+  assert.equal(getListCalls(), beforeRequests);
+  assert.equal(coordinator.state.storage.alarmAt, initialAlarm);
+
+  await coordinator.alarm();
+  assert.equal(storageMap.has(sessionKey), true);
+  assert.ok(coordinator.state.storage.alarmAt >= renewedSession.idleExpiresAt);
+  assert.ok(getListCalls() > beforeRequests);
 });
