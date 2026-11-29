@@ -16,6 +16,7 @@ const MEMBERSHIP_TICKET_TTL_MS = 12 * 60 * 60 * 1000;
 const DEVICE_CHALLENGE_TTL_MS = 60 * 1000;
 const DEVICE_SESSION_IDLE_MS = 2 * 60 * 1000;
 const DEVICE_SESSION_MAX_MS = 12 * 60 * 60 * 1000;
+const DEVICE_SESSION_CLEANUP_INTERVAL_MS = 24 * 60 * 60 * 1000;
 const KV_WRITE_SPACING_BUCKET_COUNT = 32;
 const DEVICE_ID_PATTERN = /^[A-Za-z0-9_-]{43}$/;
 const DEVICE_SIGNATURE_PATTERN = /^[A-Za-z0-9_-]{86}$/;
@@ -1451,34 +1452,22 @@ export class VaultCoordinator {
     });
   }
 
-  async scheduleSessionCleanup(nextExpiry = null) {
+  async scheduleSessionCleanup(force = false) {
     const storage = this.state.storage;
     if (typeof storage.setAlarm !== "function") return;
 
-    // When a session is created, only move the alarm earlier. An existing
-    // earlier alarm will sweep all sessions and calculate the next deadline.
-    if (Number.isFinite(nextExpiry) && typeof storage.getAlarm === "function") {
+    // One daily sweep bounds stale session records without waking active
+    // vaults every time a device renews its short idle session.
+    if (!force && typeof storage.getAlarm === "function") {
       const currentAlarm = await storage.getAlarm();
-      if (Number.isFinite(currentAlarm) && currentAlarm <= nextExpiry) return;
-      await storage.setAlarm(nextExpiry);
-      return;
+      if (Number.isFinite(currentAlarm)) return;
     }
 
-    // Full scans are reserved for cleanup/revocation events and alarm sweeps,
-    // never for every ordinary authenticated device request.
-    const sessions = await storage.list({ prefix: "device-session:" });
-    let earliestExpiry = null;
-    for (const session of sessions.values()) {
-      if (!session) continue;
-      const expiry = Math.min(session.expiresAt || 0, session.idleExpiresAt || 0);
-      if (expiry > 0 && (earliestExpiry === null || expiry < earliestExpiry)) {
-        earliestExpiry = expiry;
-      }
-    }
-    if (earliestExpiry === null) {
-      await storage.deleteAlarm?.();
+    const sessions = await storage.list({ prefix: "device-session:", limit: 1 });
+    if (sessions.size > 0) {
+      await storage.setAlarm(Date.now() + DEVICE_SESSION_CLEANUP_INTERVAL_MS);
     } else {
-      await storage.setAlarm(earliestExpiry);
+      await storage.deleteAlarm?.();
     }
   }
 
@@ -1491,7 +1480,7 @@ export class VaultCoordinator {
           await this.state.storage.delete(key);
         }
       }
-      await this.scheduleSessionCleanup();
+      await this.scheduleSessionCleanup(true);
     });
   }
 
@@ -1594,7 +1583,7 @@ export class VaultCoordinator {
       idleExpiresAt: now + DEVICE_SESSION_IDLE_MS
     };
     await this.state.storage.put(this.deviceSessionKey(sessionHash), session);
-    await this.scheduleSessionCleanup(session.idleExpiresAt);
+    await this.scheduleSessionCleanup();
 
     return jsonResponse({
       ok: true,
