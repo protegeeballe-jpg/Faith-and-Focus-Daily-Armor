@@ -1568,7 +1568,7 @@ test('account registration has no fixed total-account quota', async () => {
           { questionId: 8, answer: 'River' + index },
           { questionId: 19, answer: 'Lunar' + index }
         ],
-        writeToken: String(index).repeat(43)
+        writeToken: '123456789ab'[index - 1].repeat(43)
       }
     }), env);
     assert.equal(response.status, 201, 'account ' + index + ' should register');
