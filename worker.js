@@ -123,7 +123,7 @@ function getEdgeRateLimitPolicy(request) {
   const accountRoute = /^\/account\/(signup|migrate-legacy|signin|unlock|recover|complete-recovery)$/.exec(pathname);
   if (accountRoute) {
     const route = accountRoute[1];
-    const sensitive = ["signup", "migrate-legacy", "recover", "complete-recovery"].includes(route);
+    const sensitive = ["migrate-legacy", "recover", "complete-recovery"].includes(route);
     return { ipLimited: true, accountRegistry: true, sensitiveRoute: sensitive ? "account:" + route : null };
   }
 
