@@ -132,9 +132,8 @@ function getEdgeRateLimitPolicy(request) {
 
   const vaultRoute = /^\/vault\/[a-f0-9]{64}\/(claim|index|events|day\/\d{4}-\d{2}-\d{2}|device\/challenge|device\/verify|device\/session\/revoke|device\/list|device\/remove)$/.exec(pathname);
   if (vaultRoute) {
-    const resource = vaultRoute[1];
-    // Device challenge and proof traffic is scoped to a verified vault.
-    // Do not apply a shared-IP sensitive bucket to people using the same network.
+    // Device enrollment is protected by vault membership, account-scoped limits,
+    // one-time challenges, and device-key proof rather than a shared-IP bucket.
     return { ipLimited: true };
   }
 
