@@ -329,6 +329,71 @@ test('sensitive account routes are edge-limited before reading a request body', 
   assert.ok(limiters.calls.every(call => !call.key.includes('198.51.100.77')));
 });
 
+test('device onboarding from one shared network is not blocked by the sensitive IP bucket', async () => {
+  const limiters = makeEdgeLimiters({ sensitive: false });
+  const sharedIp = '198.51.100.90';
+  const token = 'W'.repeat(43);
+
+  for (let index = 1; index <= 8; index += 1) {
+    const vaultId = String(index).repeat(64);
+    const ticket = await membershipTicket(vaultId);
+    const keyPair = await webcrypto.subtle.generateKey(
+      { name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign', 'verify']
+    );
+    const publicKeySpki = Buffer.from(
+      await webcrypto.subtle.exportKey('spki', keyPair.publicKey)
+    ).toString('base64url');
+    const deviceId = Buffer.from(await webcrypto.subtle.digest(
+      'SHA-256',
+      await webcrypto.subtle.exportKey('spki', keyPair.publicKey)
+    )).toString('base64url');
+
+    const commonHeaders = {
+      Origin: 'https://protegeeballe-jpg.github.io',
+      'X-App-Client': 'faith-focus-daily-armor-web/1',
+      'CF-Connecting-IP': sharedIp,
+      'X-Vault-Membership': ticket,
+      'Content-Type': 'application/json'
+    };
+    const env = {
+      ...limiters,
+      MEMBERSHIP_PEPPER: PEPPER,
+      VAULT_COORDINATOR: {
+        idFromName: id => id,
+        get: () => ({
+          fetch: async () => new Response(JSON.stringify({ ok: true }), { status: 200 })
+        })
+      }
+    };
+
+    const challengeResponse = await worker.fetch(new Request(
+      'https://faith-focus-proxy.nine-westhigh.workers.dev/vault/' + vaultId + '/device/challenge',
+      {
+        method: 'POST',
+        headers: { ...commonHeaders, 'X-Write-Token': token },
+        body: JSON.stringify({ deviceId, publicKeySpki })
+      }
+    ), env);
+    assert.equal(challengeResponse.status, 200, 'challenge for account ' + index);
+
+    const challengeId = Buffer.alloc(32, index).toString('base64url');
+    const signature = Buffer.alloc(64, index).toString('base64url');
+    const verifyResponse = await worker.fetch(new Request(
+      'https://faith-focus-proxy.nine-westhigh.workers.dev/vault/' + vaultId + '/device/verify',
+      {
+        method: 'POST',
+        headers: commonHeaders,
+        body: JSON.stringify({ challengeId, deviceId, signature })
+      }
+    ), env);
+    assert.equal(verifyResponse.status, 200, 'verification for account ' + index);
+  }
+
+  assert.equal(limiters.calls.filter(call => call.name === 'sensitive').length, 0);
+  assert.equal(limiters.calls.filter(call => call.name === 'auth').length, 16);
+  assert.equal(new Set(limiters.calls.filter(call => call.name === 'auth').map(call => call.key)).size, 1);
+});
+
 test('the edge IP key requires CF-Connecting-IP and never falls back to X-Forwarded-For', async () => {
   const limiters = makeEdgeLimiters();
   const response = await worker.fetch(new Request(
@@ -385,7 +450,7 @@ test('edge limiter failures fail closed before a vault Durable Object is reached
 test('Cloudflare native edge rate-limit bindings are configured with supported minute windows', () => {
   const wrangler = readFileSync(new URL('../wrangler.toml', import.meta.url), 'utf8');
   for (const [name, limit] of [
-    ['AUTH_IP_RATE_LIMITER', 120],
+    ['AUTH_IP_RATE_LIMITER', 600],
     ['SENSITIVE_IP_RATE_LIMITER', 5],
     ['VAULT_ACCOUNT_RATE_LIMITER', 120],
     ['VAULT_WRITE_ACCOUNT_RATE_LIMITER', 20],
