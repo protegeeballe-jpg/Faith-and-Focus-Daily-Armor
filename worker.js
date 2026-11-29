@@ -1451,19 +1451,34 @@ export class VaultCoordinator {
     });
   }
 
-  async scheduleSessionCleanup() {
-    if (typeof this.state.storage.setAlarm !== "function") return;
-    const sessions = await this.state.storage.list({ prefix: "device-session:" });
-    let nextExpiry = null;
+  async scheduleSessionCleanup(nextExpiry = null) {
+    const storage = this.state.storage;
+    if (typeof storage.setAlarm !== "function") return;
+
+    // When a session is created, only move the alarm earlier. An existing
+    // earlier alarm will sweep all sessions and calculate the next deadline.
+    if (Number.isFinite(nextExpiry) && typeof storage.getAlarm === "function") {
+      const currentAlarm = await storage.getAlarm();
+      if (Number.isFinite(currentAlarm) && currentAlarm <= nextExpiry) return;
+      await storage.setAlarm(nextExpiry);
+      return;
+    }
+
+    // Full scans are reserved for cleanup/revocation events and alarm sweeps,
+    // never for every ordinary authenticated device request.
+    const sessions = await storage.list({ prefix: "device-session:" });
+    let earliestExpiry = null;
     for (const session of sessions.values()) {
       if (!session) continue;
       const expiry = Math.min(session.expiresAt || 0, session.idleExpiresAt || 0);
-      if (expiry > 0 && (nextExpiry === null || expiry < nextExpiry)) nextExpiry = expiry;
+      if (expiry > 0 && (earliestExpiry === null || expiry < earliestExpiry)) {
+        earliestExpiry = expiry;
+      }
     }
-    if (nextExpiry === null) {
-      await this.state.storage.deleteAlarm?.();
+    if (earliestExpiry === null) {
+      await storage.deleteAlarm?.();
     } else {
-      await this.state.storage.setAlarm(nextExpiry);
+      await storage.setAlarm(earliestExpiry);
     }
   }
 
@@ -1500,8 +1515,9 @@ export class VaultCoordinator {
     if (touch) {
       record.lastSeenAt = now;
       record.idleExpiresAt = Math.min(now + DEVICE_SESSION_IDLE_MS, record.expiresAt);
+      // Do not scan every session on the ordinary request path. The existing
+      // alarm may fire early after activity and then safely reschedule itself.
       await this.state.storage.put(key, record);
-      await this.scheduleSessionCleanup();
     }
     return record;
   }
@@ -1578,7 +1594,7 @@ export class VaultCoordinator {
       idleExpiresAt: now + DEVICE_SESSION_IDLE_MS
     };
     await this.state.storage.put(this.deviceSessionKey(sessionHash), session);
-    await this.scheduleSessionCleanup();
+    await this.scheduleSessionCleanup(session.idleExpiresAt);
 
     return jsonResponse({
       ok: true,
