@@ -1533,6 +1533,7 @@ test('account registration has no fixed total-account quota', async () => {
   const kvMap = new Map();
   const env = {
     ...EDGE_LIMITERS,
+    SENSITIVE_IP_RATE_LIMITER: { async limit() { return { success: false }; } },
     RECOVERY_PEPPER: 'test-only-recovery-pepper-with-more-than-32-characters',
     MEMBERSHIP_PEPPER: 'test-only-membership-pepper-with-more-than-32-characters',
     VAULT_PACKETS: {
