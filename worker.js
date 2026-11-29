@@ -17,6 +17,7 @@ const DEVICE_CHALLENGE_TTL_MS = 60 * 1000;
 const DEVICE_SESSION_IDLE_MS = 2 * 60 * 1000;
 const DEVICE_SESSION_MAX_MS = 12 * 60 * 60 * 1000;
 const DEVICE_SESSION_CLEANUP_INTERVAL_MS = 24 * 60 * 60 * 1000;
+const DEVICE_SESSION_CLEANUP_BATCH_SIZE = 1000;
 const KV_WRITE_SPACING_BUCKET_COUNT = 32;
 const DEVICE_ID_PATTERN = /^[A-Za-z0-9_-]{43}$/;
 const DEVICE_SIGNATURE_PATTERN = /^[A-Za-z0-9_-]{86}$/;
@@ -1473,13 +1474,35 @@ export class VaultCoordinator {
 
   async alarm() {
     return this.serialized(async () => {
+      const storage = this.state.storage;
       const now = Date.now();
-      const sessions = await this.state.storage.list({ prefix: "device-session:" });
-      for (const [key, session] of sessions) {
-        if (!session || session.expiresAt <= now || session.idleExpiresAt <= now) {
-          await this.state.storage.delete(key);
+      const cursorKey = "device-session-cleanup-cursor";
+      const savedCursor = await storage.get(cursorKey);
+      const options = {
+        prefix: "device-session:",
+        limit: DEVICE_SESSION_CLEANUP_BATCH_SIZE
+      };
+      if (typeof savedCursor === "string" && savedCursor.startsWith("device-session:")) {
+        options.startAfter = savedCursor;
+      }
+
+      const sessions = await storage.list(options);
+      const entries = [...sessions];
+      for (const [key, session] of entries) {
+        if (!session || !Number.isFinite(session.expiresAt)
+            || !Number.isFinite(session.idleExpiresAt)
+            || session.expiresAt <= now || session.idleExpiresAt <= now) {
+          await storage.delete(key);
         }
       }
+
+      if (entries.length === DEVICE_SESSION_CLEANUP_BATCH_SIZE) {
+        await storage.put(cursorKey, entries[entries.length - 1][0]);
+        await storage.setAlarm(Date.now() + 60_000);
+        return;
+      }
+
+      await storage.delete(cursorKey);
       await this.scheduleSessionCleanup(true);
     });
   }
