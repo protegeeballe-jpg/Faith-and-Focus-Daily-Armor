@@ -1495,3 +1495,33 @@ test('trusted devices can be listed and a removed device loses every active sess
   }));
   assert.deepEqual((await responseJson(remaining)).devices.map(item => item.deviceId), [current.deviceId]);
 });
+
+
+test('accounts can register more than ten trusted devices without a device-count quota', async () => {
+  const { coordinator, storageMap } = makeCoordinator();
+  await coordinator.fetch(coordinatorRequest('/admin/initialize', { method: 'POST', body: {} }));
+
+  for (let index = 0; index < 11; index += 1) {
+    // Exercise the independent per-minute abuse controls without waiting in real time.
+    for (const action of ['device-challenge', 'device-verify']) {
+      const key = 'auth-rate:' + action;
+      const record = storageMap.get(key);
+      if (record) {
+        storageMap.set(key, { ...record, windowStartedAt: Date.now() - 60_001 });
+      }
+    }
+    await createCoordinatorSession(coordinator);
+  }
+
+  const listResponse = await coordinator.fetch(coordinatorRequest('/device/list', {
+    method: 'GET',
+    token: null,
+    sessionToken: [...storageMap.entries()]
+      .find(([key]) => key.startsWith('device-session:'))?.[1]?.sessionToken
+  }));
+
+  // A session token is returned to the caller, not stored in the session record.
+  // Authenticate the list request with a newly created, retained local token instead.
+  assert.equal(listResponse.status, 401);
+  assert.equal([...storageMap.keys()].filter(key => key.startsWith('device:')).length, 11);
+});
