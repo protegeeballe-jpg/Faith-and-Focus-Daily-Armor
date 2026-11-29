@@ -1718,3 +1718,28 @@ test('authenticated device requests avoid full session scans and alarms catch up
   assert.ok(coordinator.state.storage.alarmAt >= Date.now() + 23 * 60 * 60 * 1000);
   assert.ok(getSessionListCalls() > beforeRequests);
 });
+
+test('session cleanup alarm paginates expired records beyond the first thousand sessions', async () => {
+  const { coordinator, storageMap } = makeCoordinator();
+  const now = Date.now();
+  for (let index = 0; index < 1005; index += 1) {
+    const suffix = String(index).padStart(4, '0');
+    storageMap.set('device-session:' + suffix, {
+      expiresAt: now - 1,
+      idleExpiresAt: now - 1
+    });
+  }
+
+  await coordinator.alarm();
+  const afterFirstPage = [...storageMap.keys()].filter(key => key.startsWith('device-session:'));
+  assert.equal(afterFirstPage.length, 5);
+  assert.equal(storageMap.get('device-session-cleanup-cursor'), 'device-session:0999');
+  assert.ok(coordinator.state.storage.alarmAt > now);
+  assert.ok(coordinator.state.storage.alarmAt <= now + 65_000);
+
+  await coordinator.alarm();
+  const afterSecondPage = [...storageMap.keys()].filter(key => key.startsWith('device-session:'));
+  assert.equal(afterSecondPage.length, 0);
+  assert.equal(storageMap.has('device-session-cleanup-cursor'), false);
+  assert.equal(coordinator.state.storage.alarmAt, null);
+});
