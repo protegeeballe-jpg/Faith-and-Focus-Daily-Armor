@@ -16,7 +16,6 @@ const MEMBERSHIP_TICKET_TTL_MS = 12 * 60 * 60 * 1000;
 const DEVICE_CHALLENGE_TTL_MS = 60 * 1000;
 const DEVICE_SESSION_IDLE_MS = 2 * 60 * 1000;
 const DEVICE_SESSION_MAX_MS = 12 * 60 * 60 * 1000;
-const MAX_DEVICES_PER_VAULT = 10;
 const KV_WRITE_SPACING_BUCKET_COUNT = 32;
 const MAX_PENDING_DEVICE_CHALLENGES = 3;
 const DEVICE_ID_PATTERN = /^[A-Za-z0-9_-]{43}$/;
@@ -124,7 +123,7 @@ function getEdgeRateLimitPolicy(request) {
   const accountRoute = /^\/account\/(signup|migrate-legacy|signin|unlock|recover|complete-recovery)$/.exec(pathname);
   if (accountRoute) {
     const route = accountRoute[1];
-    const sensitive = ["signup", "migrate-legacy", "recover", "complete-recovery"].includes(route);
+    const sensitive = ["migrate-legacy", "recover", "complete-recovery"].includes(route);
     return { ipLimited: true, accountRegistry: true, sensitiveRoute: sensitive ? "account:" + route : null };
   }
 
@@ -1424,11 +1423,6 @@ export class VaultCoordinator {
       return jsonResponse({ error: "Too many pending device sign-ins. Complete one or wait for it to expire." }, 429);
     }
 
-    const devices = await this.state.storage.list({ prefix: "device:" });
-    if (!existingDevice && devices.size >= MAX_DEVICES_PER_VAULT) {
-      return jsonResponse({ error: "This account has reached its trusted-device limit. Remove an old device before adding another." }, 429);
-    }
-
     const challengeId = encodeBase64Url(crypto.getRandomValues(new Uint8Array(32)));
     const nonce = encodeBase64Url(crypto.getRandomValues(new Uint8Array(32)));
     const expiresAt = now + DEVICE_CHALLENGE_TTL_MS;
@@ -1571,13 +1565,6 @@ export class VaultCoordinator {
     if (existing && existing.publicKeySpki !== challenge.publicKeySpki) {
       return jsonResponse({ error: "The registered device key does not match. Contact the account owner." }, 409);
     }
-    if (!existing) {
-      const devices = await this.state.storage.list({ prefix: "device:" });
-      if (devices.size >= MAX_DEVICES_PER_VAULT) {
-        return jsonResponse({ error: "This account has reached its trusted-device limit." }, 429);
-      }
-    }
-
     const now = Date.now();
     await this.state.storage.put(deviceKey, {
       deviceId: challenge.deviceId,

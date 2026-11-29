@@ -1495,3 +1495,93 @@ test('trusted devices can be listed and a removed device loses every active sess
   }));
   assert.deepEqual((await responseJson(remaining)).devices.map(item => item.deviceId), [current.deviceId]);
 });
+
+
+test('accounts can register more than ten trusted devices without a device-count quota', async () => {
+  const { coordinator, storageMap } = makeCoordinator();
+  await coordinator.fetch(coordinatorRequest('/admin/initialize', { method: 'POST', body: {} }));
+
+  let latestDevice;
+  for (let index = 0; index < 11; index += 1) {
+    // Exercise the independent per-minute abuse controls without waiting in real time.
+    for (const action of ['device-challenge', 'device-verify']) {
+      const key = 'auth-rate:' + action;
+      const record = storageMap.get(key);
+      if (record) {
+        storageMap.set(key, { ...record, windowStartedAt: Date.now() - 60_001 });
+      }
+    }
+    latestDevice = await createCoordinatorSession(coordinator);
+  }
+
+  const listResponse = await coordinator.fetch(coordinatorRequest('/device/list', {
+    method: 'GET',
+    token: null,
+    sessionToken: latestDevice.sessionToken
+  }));
+  assert.equal(listResponse.status, 200);
+  const listed = await responseJson(listResponse);
+  assert.equal(listed.devices.length, 11);
+  assert.equal(new Set(listed.devices.map(device => device.deviceId)).size, 11);
+  assert.equal(listed.currentDeviceId, latestDevice.deviceId);
+  assert.equal(listed.devices.some(device => device.isCurrent), true);
+  assert.equal([...storageMap.keys()].filter(key => key.startsWith('device:')).length, 11);
+});
+
+
+test('account registration has no fixed total-account quota', async () => {
+  const kvMap = new Map();
+  const env = {
+    ...EDGE_LIMITERS,
+    SENSITIVE_IP_RATE_LIMITER: { async limit() { return { success: false }; } },
+    RECOVERY_PEPPER: 'test-only-recovery-pepper-with-more-than-32-characters',
+    MEMBERSHIP_PEPPER: 'test-only-membership-pepper-with-more-than-32-characters',
+    VAULT_PACKETS: {
+      async get(key) { return kvMap.get(key) ?? null; },
+      async put(key, value) { kvMap.set(key, value); }
+    }
+  };
+  env.VAULT_COORDINATOR = makeDurableNamespace(VaultCoordinator, env);
+  env.ACCOUNT_REGISTRY = makeDurableNamespace(AccountRegistry, env);
+
+  const envelope = {
+    version: 1,
+    algorithm: 'AES-256-GCM',
+    iv: btoa(String.fromCharCode(...new Uint8Array(12).fill(7))),
+    ciphertext: btoa(String.fromCharCode(...new Uint8Array(48).fill(8)))
+  };
+  const createdVaultIds = [];
+
+  for (let index = 1; index <= 11; index += 1) {
+    const vaultId = String(index.toString(16)).repeat(64);
+    const response = await worker.fetch(accountRequest('/account/signup', {
+      body: {
+        username: 'member' + String(index).padStart(2, '0'),
+        vaultId,
+        passphraseSalt: btoa(String.fromCharCode(...new Uint8Array(16).fill(index))),
+        passphraseIterations: 600000,
+        passphraseEnvelope: envelope,
+        recoverySalt: btoa(String.fromCharCode(...new Uint8Array(16).fill(index + 20))),
+        recoveryIterations: 1200000,
+        recoveryEnvelope: envelope,
+        questionAnswers: [
+          { questionId: 1, answer: 'Maple' + index },
+          { questionId: 8, answer: 'River' + index },
+          { questionId: 19, answer: 'Lunar' + index }
+        ],
+        writeToken: '123456789ab'[index - 1].repeat(43)
+      }
+    }), env);
+    assert.equal(response.status, 201, 'account ' + index + ' should register');
+    const result = await responseJson(response);
+    assert.equal(result.vaultId, vaultId);
+    createdVaultIds.push(result.vaultId);
+  }
+
+  const registryStorage = env.ACCOUNT_REGISTRY.storageMaps.get('global-account-registry');
+  const registeredVaultIds = [...registryStorage.entries()]
+    .filter(([key]) => key.startsWith('account:'))
+    .map(([key]) => key.slice('account:'.length));
+  assert.equal(registeredVaultIds.length, 11);
+  assert.deepEqual(new Set(registeredVaultIds), new Set(createdVaultIds));
+});
