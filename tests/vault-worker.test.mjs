@@ -1511,6 +1511,59 @@ test('trusted devices can be listed and a removed device loses every active sess
 });
 
 
+test('device challenge bursts remain account-scoped and capped at thirty per minute', async () => {
+  const { coordinator, storageMap } = makeCoordinator();
+  await coordinator.fetch(coordinatorRequest('/admin/initialize', { method: 'POST', body: {} }));
+  const challenge = await createCoordinatorChallenge(coordinator);
+
+  for (let index = 1; index < 30; index += 1) {
+    const response = await coordinator.fetch(coordinatorRequest('/device/challenge', {
+      method: 'POST',
+      body: { deviceId: challenge.deviceId, publicKeySpki: challenge.publicKeySpki }
+    }));
+    assert.equal(response.status, 200, 'challenge ' + (index + 1) + ' should be allowed');
+  }
+
+  const limited = await coordinator.fetch(coordinatorRequest('/device/challenge', {
+    method: 'POST',
+    body: { deviceId: challenge.deviceId, publicKeySpki: challenge.publicKeySpki }
+  }));
+  assert.equal(limited.status, 429);
+  assert.equal(storageMap.get('auth-rate:device-challenge').count, 30);
+  assert.equal([...storageMap.keys()].filter(key => key.startsWith('device-challenge:')).length, 30);
+});
+
+
+test('device proof attempts remain account-scoped and capped at sixty per minute', async () => {
+  const { coordinator, storageMap } = makeCoordinator();
+  await coordinator.fetch(coordinatorRequest('/admin/initialize', { method: 'POST', body: {} }));
+  const challenge = await createCoordinatorChallenge(coordinator);
+  const invalidProof = {
+    challengeId: 'A'.repeat(43),
+    deviceId: challenge.deviceId,
+    signature: 'A'.repeat(86)
+  };
+
+  for (let index = 0; index < 60; index += 1) {
+    const response = await coordinator.fetch(coordinatorRequest('/device/verify', {
+      method: 'POST',
+      token: null,
+      body: invalidProof
+    }));
+    assert.equal(response.status, 401, 'invalid proof ' + (index + 1) + ' should be rejected as unauthorized');
+  }
+
+  const limited = await coordinator.fetch(coordinatorRequest('/device/verify', {
+    method: 'POST',
+    token: null,
+    body: invalidProof
+  }));
+  assert.equal(limited.status, 429);
+  assert.equal(storageMap.get('auth-rate:device-verify').count, 60);
+  assert.equal(storageMap.has('device-challenge:' + challenge.challengeId), true);
+});
+
+
 test('accounts can register more than ten trusted devices without a device-count quota', async () => {
   const { coordinator, storageMap } = makeCoordinator();
   await coordinator.fetch(coordinatorRequest('/admin/initialize', { method: 'POST', body: {} }));
