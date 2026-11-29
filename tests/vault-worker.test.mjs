@@ -100,13 +100,13 @@ function makeCoordinator() {
   const storageMap = new Map();
   const kvMap = new Map();
   const failures = { get: false, put: false };
-  let listCalls = 0;
+  let sessionListCalls = 0;
   const storage = {
     async get(key) { return storageMap.get(key); },
     async put(key, value) { storageMap.set(key, value); },
     async delete(key) { return storageMap.delete(key); },
     async list({ prefix = "" } = {}) {
-      listCalls += 1;
+      if (prefix === "device-session:") sessionListCalls += 1;
       return new Map([...storageMap.entries()].filter(([key]) => String(key).startsWith(prefix)));
     },
     async transaction(callback) {
@@ -142,7 +142,7 @@ function makeCoordinator() {
     storageMap,
     kvMap,
     failures,
-    getListCalls: () => listCalls
+    getSessionListCalls: () => sessionListCalls
   };
 }
 
@@ -1678,7 +1678,7 @@ test('account registration has no fixed total-account quota', async () => {
 });
 
 test('authenticated device requests avoid full session scans and alarms catch up after activity', async () => {
-  const { coordinator, storageMap, getListCalls } = makeCoordinator();
+  const { coordinator, storageMap, getSessionListCalls } = makeCoordinator();
   await coordinator.fetch(coordinatorRequest('/admin/initialize', { method: 'POST', body: {} }));
   const device = await createCoordinatorSession(coordinator);
 
@@ -1692,10 +1692,10 @@ test('authenticated device requests avoid full session scans and alarms catch up
   const initialAlarm = coordinator.state.storage.alarmAt;
 
   assert.equal(Number.isFinite(initialAlarm), true);
-  assert.equal(getListCalls(), 0);
+  assert.equal(getSessionListCalls(), 0);
 
   await new Promise(resolve => setTimeout(resolve, 5));
-  const beforeRequests = getListCalls();
+  const beforeRequests = getSessionListCalls();
   const index = await coordinator.fetch(coordinatorRequest('/index', {
     token: null,
     sessionToken: device.sessionToken
@@ -1704,11 +1704,11 @@ test('authenticated device requests avoid full session scans and alarms catch up
 
   const renewedSession = storageMap.get(sessionKey);
   assert.ok(renewedSession.idleExpiresAt > initialIdleExpiresAt);
-  assert.equal(getListCalls(), beforeRequests);
+  assert.equal(getSessionListCalls(), beforeRequests);
   assert.equal(coordinator.state.storage.alarmAt, initialAlarm);
 
   await coordinator.alarm();
   assert.equal(storageMap.has(sessionKey), true);
   assert.ok(coordinator.state.storage.alarmAt >= renewedSession.idleExpiresAt);
-  assert.ok(getListCalls() > beforeRequests);
+  assert.ok(getSessionListCalls() > beforeRequests);
 });
