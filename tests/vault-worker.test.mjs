@@ -1688,6 +1688,7 @@ test('authenticated device requests avoid full session scans and alarms catch up
   const sessionHash = Array.from(digest, byte => byte.toString(16).padStart(2, '0')).join('');
   const sessionKey = 'device-session:' + sessionHash;
   const initialSession = storageMap.get(sessionKey);
+  const initialIdleExpiresAt = initialSession.idleExpiresAt;
   const initialAlarm = coordinator.state.storage.alarmAt;
 
   assert.equal(Number.isFinite(initialAlarm), true);
@@ -1702,7 +1703,7 @@ test('authenticated device requests avoid full session scans and alarms catch up
   assert.equal(index.status, 200);
 
   const renewedSession = storageMap.get(sessionKey);
-  assert.ok(renewedSession.idleExpiresAt > initialSession.idleExpiresAt);
+  assert.ok(renewedSession.idleExpiresAt > initialIdleExpiresAt);
   assert.equal(getListCalls(), beforeRequests);
   assert.equal(coordinator.state.storage.alarmAt, initialAlarm);
 
