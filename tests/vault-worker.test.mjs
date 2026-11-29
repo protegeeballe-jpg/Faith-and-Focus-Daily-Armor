@@ -1527,3 +1527,60 @@ test('accounts can register more than ten trusted devices without a device-count
   assert.equal(listed.devices.some(device => device.isCurrent), true);
   assert.equal([...storageMap.keys()].filter(key => key.startsWith('device:')).length, 11);
 });
+
+
+test('account registration has no fixed total-account quota', async () => {
+  const kvMap = new Map();
+  const env = {
+    ...EDGE_LIMITERS,
+    RECOVERY_PEPPER: 'test-only-recovery-pepper-with-more-than-32-characters',
+    MEMBERSHIP_PEPPER: 'test-only-membership-pepper-with-more-than-32-characters',
+    VAULT_PACKETS: {
+      async get(key) { return kvMap.get(key) ?? null; },
+      async put(key, value) { kvMap.set(key, value); }
+    }
+  };
+  env.VAULT_COORDINATOR = makeDurableNamespace(VaultCoordinator, env);
+  env.ACCOUNT_REGISTRY = makeDurableNamespace(AccountRegistry, env);
+
+  const envelope = {
+    version: 1,
+    algorithm: 'AES-256-GCM',
+    iv: btoa(String.fromCharCode(...new Uint8Array(12).fill(7))),
+    ciphertext: btoa(String.fromCharCode(...new Uint8Array(48).fill(8)))
+  };
+  const createdVaultIds = [];
+
+  for (let index = 1; index <= 11; index += 1) {
+    const vaultId = String(index.toString(16)).repeat(64);
+    const response = await worker.fetch(accountRequest('/account/signup', {
+      body: {
+        username: 'member' + String(index).padStart(2, '0'),
+        vaultId,
+        passphraseSalt: btoa(String.fromCharCode(...new Uint8Array(16).fill(index))),
+        passphraseIterations: 600000,
+        passphraseEnvelope: envelope,
+        recoverySalt: btoa(String.fromCharCode(...new Uint8Array(16).fill(index + 20))),
+        recoveryIterations: 1200000,
+        recoveryEnvelope: envelope,
+        questionAnswers: [
+          { questionId: 1, answer: 'Maple' + index },
+          { questionId: 8, answer: 'River' + index },
+          { questionId: 19, answer: 'Lunar' + index }
+        ],
+        writeToken: String(index).repeat(43)
+      }
+    }), env);
+    assert.equal(response.status, 201, 'account ' + index + ' should register');
+    const result = await responseJson(response);
+    assert.equal(result.vaultId, vaultId);
+    createdVaultIds.push(result.vaultId);
+  }
+
+  const registryStorage = env.ACCOUNT_REGISTRY.storageMaps.get('global-account-registry');
+  const registeredVaultIds = [...registryStorage.entries()]
+    .filter(([key]) => key.startsWith('account:'))
+    .map(([key]) => key.slice('account:'.length));
+  assert.equal(registeredVaultIds.length, 11);
+  assert.deepEqual(new Set(registeredVaultIds), new Set(createdVaultIds));
+});
