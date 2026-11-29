@@ -301,7 +301,7 @@ test('Worker fails closed when the independent membership signing secret is miss
 test('sensitive account routes are edge-limited before reading a request body', async () => {
   const limiters = makeEdgeLimiters({ sensitive: false });
   let registryTouched = false;
-  const request = new Request('https://faith-focus-proxy.nine-westhigh.workers.dev/account/signup', {
+  const request = new Request('https://faith-focus-proxy.nine-westhigh.workers.dev/account/recover', {
     method: 'POST',
     headers: {
       Origin: 'https://protegeeballe-jpg.github.io',
