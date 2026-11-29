@@ -29,7 +29,7 @@ name = "AUTH_IP_RATE_LIMITER"
 namespace_id = "94001"
 
 [ratelimits.simple]
-limit = 120
+limit = 600
 period = 60
 
 [[ratelimits]]
